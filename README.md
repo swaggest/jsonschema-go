@@ -76,10 +76,14 @@ type MyObj struct {
 }
 ```
 
-Note: field tags are only applied to inline schemas, if you use named type then referenced schema
-will be created and tags will be ignored. This happens because referenced schema can be used in
-multiple fields with conflicting tags, therefore customization of referenced schema has to done on
-the type itself via `RawExposer`, `Exposer` or `Preparer`.
+When a property has both a reference and local keywords, the reflector puts the reference
+in `allOf`. For example, two fields can share a type but have different defaults:
+`{"allOf":[{"$ref":"#/definitions/Mode"}],"default":"all"}`.
+Properties without local keywords keep a bare `$ref`. To customize the shared definition,
+use `RawExposer`, `Exposer` or `Preparer` on the type.
+
+Draft-07 validators ignore keywords next to `$ref`. With `allOf`, field constraints such
+as `minProperties` take effect and may reject data accepted by older generated schemas.
 
 Each tag value has to be put in double quotes (`"123"`).
 

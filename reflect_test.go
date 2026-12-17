@@ -449,7 +449,10 @@ func TestReflector_Reflect_pointer_envelop(t *testing.T) {
 		  "minProperties":5,
 		  "anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestNamedMap"}]
 		},
-		"namedMapOmitempty":{"$ref":"#/definitions/JsonschemaGoTestNamedMap","minProperties":1},
+		"namedMapOmitempty":{
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestNamedMap"}],
+		  "minProperties":1
+		},
 		"ptr":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestSt"}]},
 		"ptrOmitempty":{"$ref":"#/definitions/JsonschemaGoTestSt"},
 		"slice":{
@@ -507,8 +510,14 @@ func TestReflector_Reflect_pointer(t *testing.T) {
 		  "additionalProperties":{"$ref":"#/definitions/JsonschemaGoTestSt"},
 		  "type":"object"
 		},
-		"namedMap":{"$ref":"#/definitions/JsonschemaGoTestNamedMap","minProperties":5},
-		"namedMapOmitempty":{"$ref":"#/definitions/JsonschemaGoTestNamedMap","minProperties":1},
+		"namedMap":{
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestNamedMap"}],
+		  "minProperties":5
+		},
+		"namedMapOmitempty":{
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestNamedMap"}],
+		  "minProperties":1
+		},
 		"ptr":{"$ref":"#/definitions/JsonschemaGoTestSt"},
 		"ptrOmitempty":{"$ref":"#/definitions/JsonschemaGoTestSt"},
 		"slice":{
@@ -605,8 +614,14 @@ func TestExposer(t *testing.T) {
 		}
 	  },
 	  "properties":{
-		"country":{"$ref":"#/definitions/JsonschemaGoTestISOCountry","deprecated":true},
-		"ptr_country":{"$ref":"#/definitions/JsonschemaGoTestISOCountry","deprecated":true},
+		"country":{
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestISOCountry"}],
+		  "deprecated":true
+		},
+		"ptr_country":{
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestISOCountry"}],
+		  "deprecated":true
+		},
 		"ptr_exp":{"examples":["bar"],"type":"string"},
 		"ptr_raw":{"examples":["foo"],"type":["string","null"]},
 		"ptr_week":{"$ref":"#/definitions/JsonschemaGoTestISOWeek"},
@@ -1298,7 +1313,7 @@ func TestReflector_Reflect_namedSlice(t *testing.T) {
 	  },
 	  "properties":{
 		"ip_policy":{
-		  "$ref":"#/definitions/JsonschemaGoTestPanicType",
+		  "allOf":[{"$ref":"#/definitions/JsonschemaGoTestPanicType"}],
 		  "examples":[["127.0.0.1"]]
 		}
 	  },
@@ -2092,11 +2107,49 @@ func TestReflector_Reflect_ptrDefault(t *testing.T) {
 		"JsonschemaGoTestDiscover":{"enum":["all","none"],"type":["null","string"]}
 	  },
 	  "properties":{
-		"discover":{"$ref":"#/definitions/JsonschemaGoTestDiscover","default":"all"},
-		"discover2":{"$ref":"#/definitions/JsonschemaGoTestDiscover","default":"none"}
+		"discover":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"default":"all"},
+		"discover2":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"default":"none"}
 	  },
 	  "type":"object"
 	}`, s)
+}
+
+func TestReflector_Reflect_referenceInterceptors(t *testing.T) {
+	var input struct {
+		Bare    Discover `json:"bare"`
+		Added   Discover `json:"added"`
+		Wrapped Discover `json:"wrapped" description:"custom"`
+	}
+
+	var r jsonschema.Reflector
+
+	s, err := r.Reflect(input, jsonschema.InterceptProp(func(p jsonschema.InterceptPropParams) error {
+		if !p.Processed {
+			return nil
+		}
+
+		prop := p.PropertySchema
+		require.NotNil(t, prop.Ref)
+
+		switch p.Name {
+		case "bare":
+			prop.Examples = []any{}
+		case "added":
+			prop.WithExtraPropertiesItem("x-hidden", false)
+		case "wrapped":
+			ref := new(jsonschema.Schema).WithRef(*prop.Ref)
+			prop.Ref = nil
+			prop.WithAnyOf(jsonschema.Null.ToSchemaOrBool(), ref.ToSchemaOrBool())
+		}
+
+		return nil
+	}))
+	require.NoError(t, err)
+	assertjson.EqMarshal(t, `{
+	  "bare":{"$ref":"#/definitions/JsonschemaGoTestDiscover"},
+	  "added":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"x-hidden":false},
+	  "wrapped":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"description":"custom"}
+	}`, s.Properties)
 }
 
 func TestReflector_Reflect_referencedTags(t *testing.T) {

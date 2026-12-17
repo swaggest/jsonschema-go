@@ -194,10 +194,9 @@ func checkSchemaSetup(params InterceptSchemaParams) (bool, error) {
 //	   SpecialString string `json:"specialString" pattern:"^[a-z]{4}$" minLength:"4" maxLength:"4"`
 //	}
 //
-// Note: field tags are only applied to inline schemas, if you use named type then referenced schema
-// will be created and tags will be ignored. This happens because referenced schema can be used in
-// multiple fields with conflicting tags, therefore customization of referenced schema has to done on
-// the type itself via RawExposer, Exposer or Preparer.
+// When a property has both a reference and local keywords, Reflect puts the
+// reference in allOf so draft-07 validators honor the local keywords. To
+// customize the shared definition, use RawExposer, Exposer or Preparer.
 //
 // These tags can be used:
 //   - `title`, https://json-schema.org/draft-04/json-schema-validation.html#rfc.section.6.1
@@ -1256,6 +1255,16 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 			}
 		}
 
+		// Draft-07 ignores siblings of $ref. Let interceptors customize the
+		// original reference before deciding whether it needs a wrapper.
+		if propertySchema.Ref != nil && propertySchema.hasRefSiblings() {
+			var ref Schema
+
+			ref.Ref, ref.ReflectType = propertySchema.Ref, propertySchema.ReflectType
+			propertySchema.Ref = nil
+			propertySchema.AllOf = append([]SchemaOrBool{ref.ToSchemaOrBool()}, propertySchema.AllOf...)
+		}
+
 		if parent.Properties == nil {
 			parent.Properties = make(map[string]SchemaOrBool, 1)
 		}
@@ -1266,6 +1275,26 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 	}
 
 	return nil
+}
+
+func (s Schema) hasRefSiblings() bool {
+	s.Ref, s.ReflectType, s.Parent = nil, nil, nil
+
+	// Schema omits zero values and empty collections. ExtraProperties also
+	// contributes keywords, even though it is marshaled separately.
+	v := reflect.ValueOf(&s).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		f := v.Field(i)
+		if (f.Kind() == reflect.Map || f.Kind() == reflect.Slice) && f.Len() == 0 {
+			continue
+		}
+
+		if !f.IsZero() {
+			return true
+		}
+	}
+
+	return false
 }
 
 func checkInlineValue(propertySchema *Schema, field reflect.StructField, tag string, setter func(interface{}) *Schema) error {
