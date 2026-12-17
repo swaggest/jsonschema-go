@@ -80,9 +80,13 @@ var defNameEscaper = strings.NewReplacer(
 	"%", "%25",
 )
 
+func (r Ref) pointer() string {
+	return r.Path + defNameEscaper.Replace(r.Name)
+}
+
 // Schema creates schema instance from reference.
 func (r Ref) Schema() Schema {
-	s := r.Path + defNameEscaper.Replace(r.Name)
+	s := r.pointer()
 
 	return Schema{
 		Ref: &s,
@@ -290,9 +294,8 @@ func (r *Reflector) Reflect(i interface{}, options ...func(rc *ReflectContext)) 
 	if err == nil && len(rc.definitions) > 0 {
 		schema.Definitions = make(map[string]SchemaOrBool, len(rc.definitions))
 
-		for typeString, def := range rc.definitions {
-			def := def
-			ref := rc.definitionRefs[typeString]
+		for _, ref := range rc.definitionRefs {
+			def := rc.definitions[ref.pointer()]
 
 			if rc.CollectDefinitions != nil {
 				rc.CollectDefinitions(ref.Name, *def)
@@ -361,15 +364,15 @@ func (r *Reflector) reflectDefer(defName string, typeString refl.TypeString, rc 
 	}
 
 	if rc.definitions == nil {
-		rc.definitions = make(map[refl.TypeString]*Schema, 1)
+		rc.definitions = make(map[string]*Schema, 1)
 		rc.definitionRefs = make(map[refl.TypeString]Ref, 1)
 	}
 
-	rc.definitions[typeString] = &schema
 	ref := Ref{Path: rc.DefinitionsPrefix, Name: defName}
 	rc.definitionRefs[typeString] = ref
 
 	s := ref.Schema()
+	rc.definitions[*s.Ref] = &schema
 
 	if keepType {
 		s.Type = schema.Type
@@ -1113,7 +1116,7 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 			}
 
 			if !rc.SkipNonConstraints {
-				if err := reflectExamples(rc, parent, field); err != nil {
+				if err := reflectExamples(rc, parent, parent, field); err != nil {
 					return err
 				}
 			}
@@ -1190,16 +1193,28 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 
 		rc.parentStructField = nil
 
-		checkNullability(&propertySchema, rc, ft, omitEmpty, nullable)
+		// Resolve before nullability can wrap the reference in anyOf.
+		var def *Schema
+		if propertySchema.Ref != nil {
+			def = rc.definitions[*propertySchema.Ref]
+		}
+
+		checkNullability(&propertySchema, def, rc, ft, omitEmpty, nullable)
+
+		// Parse using the value's type and items, but set tags only on this field.
+		valueSchema := &propertySchema
+		if def != nil {
+			valueSchema = def
+		}
 
 		if !rc.SkipNonConstraints {
-			err = checkInlineValue(&propertySchema, field, "default", propertySchema.WithDefault)
+			err = checkInlineValue(valueSchema, field, "default", propertySchema.WithDefault)
 			if err != nil {
 				return fmt.Errorf("%s: %w", strings.Join(append(rc.Path[1:], field.Name), "."), err)
 			}
 		}
 
-		err = checkInlineValue(&propertySchema, field, "const", propertySchema.WithConst)
+		err = checkInlineValue(valueSchema, field, "const", propertySchema.WithConst)
 		if err != nil {
 			return err
 		}
@@ -1209,12 +1224,12 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 		}
 
 		if !rc.SkipNonConstraints {
-			if err := reflectExamples(rc, &propertySchema, field); err != nil {
+			if err := reflectExamples(rc, valueSchema, &propertySchema, field); err != nil {
 				return err
 			}
 		}
 
-		if propertySchema.Ref == nil {
+		if def == nil && propertySchema.Ref == nil {
 			reflectEnum(rc, &propertySchema, "", field.Tag, fieldVal)
 		}
 
@@ -1301,6 +1316,7 @@ func checkInlineValue(propertySchema *Schema, field reflect.StructField, tag str
 		if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") &&
 			propertySchema.Items != nil &&
 			propertySchema.Items.SchemaOrBool != nil &&
+			propertySchema.Items.SchemaOrBool.TypeObject != nil &&
 			propertySchema.Items.SchemaOrBool.TypeObject.HasType(String) {
 			val = strings.Split(v[1:len(v)-1], ",")
 
@@ -1329,7 +1345,7 @@ func checkInlineValue(propertySchema *Schema, field reflect.StructField, tag str
 //   - Array, slice accepts `null` as a value.
 //   - Object without properties, it is a map, and it accepts `null` as a value.
 //   - Pointer type.
-func checkNullability(propertySchema *Schema, rc *ReflectContext, ft reflect.Type, omitEmpty bool, nullable *bool) {
+func checkNullability(propertySchema, def *Schema, rc *ReflectContext, ft reflect.Type, omitEmpty bool, nullable *bool) {
 	in := InterceptNullabilityParams{
 		Context:    rc,
 		OrigSchema: *propertySchema,
@@ -1376,7 +1392,10 @@ func checkNullability(propertySchema *Schema, rc *ReflectContext, ft reflect.Typ
 	}
 
 	if propertySchema.Ref != nil && ft.Kind() != reflect.Struct {
-		def := rc.getDefinition(*propertySchema.Ref)
+		if def == nil {
+			def = new(Schema)
+		}
+
 		in.RefDef = def
 
 		if (def.HasType(Array) || def.HasType(Object) || ft.Kind() == reflect.Ptr) && !def.HasType(Null) {
@@ -1392,9 +1411,12 @@ func checkNullability(propertySchema *Schema, rc *ReflectContext, ft reflect.Typ
 	}
 }
 
-func reflectExamples(rc *ReflectContext, propertySchema *Schema, field reflect.StructField) error {
-	if err := reflectExample(rc, propertySchema, field); err != nil {
-		return err
+func reflectExamples(rc *ReflectContext, valueSchema, propertySchema *Schema, field reflect.StructField) error {
+	err := checkInlineValue(valueSchema, field, "example", func(i any) *Schema {
+		return propertySchema.WithExamples(i)
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.Join(append(rc.Path[1:], field.Name), "."), err)
 	}
 
 	value, ok := field.Tag.Lookup("examples")
@@ -1408,17 +1430,6 @@ func reflectExamples(rc *ReflectContext, propertySchema *Schema, field reflect.S
 	}
 
 	propertySchema.Examples = append(propertySchema.Examples, val...)
-
-	return nil
-}
-
-func reflectExample(rc *ReflectContext, propertySchema *Schema, field reflect.StructField) error {
-	err := checkInlineValue(propertySchema, field, "example", func(i interface{}) *Schema {
-		return propertySchema.WithExamples(i)
-	})
-	if err != nil {
-		return fmt.Errorf("%s: %w", strings.Join(append(rc.Path[1:], field.Name), "."), err)
-	}
 
 	return nil
 }

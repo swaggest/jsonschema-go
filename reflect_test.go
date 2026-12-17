@@ -2079,7 +2079,8 @@ func (d *Discover) Enum() []interface{} {
 
 func TestReflector_Reflect_ptrDefault(t *testing.T) {
 	type NewThing struct {
-		DiscoverMode *Discover `json:"discover,omitempty" default:"all"`
+		DiscoverMode  *Discover `json:"discover,omitempty" default:"all"`
+		DiscoverMode2 *Discover `json:"discover2,omitempty" default:"none"`
 	}
 
 	r := jsonschema.Reflector{}
@@ -2091,10 +2092,47 @@ func TestReflector_Reflect_ptrDefault(t *testing.T) {
 		"JsonschemaGoTestDiscover":{"enum":["all","none"],"type":["null","string"]}
 	  },
 	  "properties":{
-		"discover":{"$ref":"#/definitions/JsonschemaGoTestDiscover","default":"all"}
+		"discover":{"$ref":"#/definitions/JsonschemaGoTestDiscover","default":"all"},
+		"discover2":{"$ref":"#/definitions/JsonschemaGoTestDiscover","default":"none"}
 	  },
 	  "type":"object"
 	}`, s)
+}
+
+func TestReflector_Reflect_referencedTags(t *testing.T) {
+	type Words []string
+
+	var input struct {
+		Mode     Discover  `json:"mode" example:"all"`
+		Optional *Discover `json:"optional" default:"none"`
+		Explicit *Discover `json:"explicit" nullable:"true" const:"none" example:"none"`
+		First    Words     `json:"first" example:"[one,two]"`
+		Second   Words     `json:"second" example:"[three,four]"`
+	}
+
+	var r jsonschema.Reflector
+
+	s, err := r.Reflect(input, jsonschema.InterceptDefName(func(_ reflect.Type, name string) string {
+		return "api/" + name
+	}), func(rc *jsonschema.ReflectContext) {
+		rc.EnvelopNullability = true
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []any{"all"}, s.Properties["mode"].TypeObject.Examples)
+
+	optional := s.Properties["optional"].TypeObject
+	assert.Len(t, optional.AnyOf, 2)
+	assert.Empty(t, optional.Enum, "an outer enum would reject the null branch")
+	require.NotNil(t, optional.Default)
+	assert.Equal(t, "none", *optional.Default)
+
+	explicit := s.Properties["explicit"].TypeObject
+	require.NotNil(t, explicit.Const)
+	assert.Equal(t, "none", *explicit.Const)
+	assert.Equal(t, []any{"none"}, explicit.Examples)
+	assert.Equal(t, []any{[]string{"one", "two"}}, s.Properties["first"].TypeObject.Examples)
+	assert.Equal(t, []any{[]string{"three", "four"}}, s.Properties["second"].TypeObject.Examples)
+	assertjson.EqMarshal(t, `{"enum":["all","none"],"type":"string"}`, s.Definitions["api/JsonschemaGoTestDiscover"])
 }
 
 func TestReflector_Reflect_nilPreparer(t *testing.T) {

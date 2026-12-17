@@ -320,22 +320,12 @@ type ReflectContext struct {
 	EnumNames string
 
 	Path              []string
-	definitions       map[refl.TypeString]*Schema // list of all definition objects
+	definitions       map[string]*Schema // keyed by the exact $ref emitted by Ref.Schema
 	definitionRefs    map[refl.TypeString]Ref
 	typeCycles        map[refl.TypeString]*Schema
 	rootDefName       string
 	parentStructField *reflect.StructField
 	parentTagPrefix   string
-}
-
-func (rc *ReflectContext) getDefinition(ref string) *Schema {
-	for ts, r := range rc.definitionRefs {
-		if r.Path+r.Name == ref {
-			return rc.definitions[ts]
-		}
-	}
-
-	return &Schema{}
 }
 
 func (rc *ReflectContext) deprecatedFallback() {
